@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14342f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fotolocatie">
+<title>Fotolocatie</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#eef1ea;--ink:#14231f;--muted:#5d6b64;--card:#fbfcf8;--line:#d6dccf;--accent:#e4572e;--deep:#14342f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Trebuchet MS",system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{background:var(--deep);color:#f3f0e6;padding:calc(env(safe-area-inset-top) + 1.4rem) 1.2rem 2.6rem}
+header h1{margin:0;font:700 1.9rem/1.1 Georgia,serif;letter-spacing:-.01em}
+header p{margin:.4rem 0 0;color:#b9cfc6;max-width:30ch}
+main{max-width:640px;margin:-1.6rem auto 2rem;padding:0 1rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1rem;margin-bottom:1rem}
+.pick{display:flex;flex-direction:column;align-items:center;gap:.4rem;text-align:center;padding:1.4rem 1rem;border:2px dashed var(--accent);background:var(--card);border-radius:14px;cursor:pointer;margin-bottom:1rem}
+.pick strong{font:700 1.15rem Georgia,serif}
+.pick span{color:var(--muted);font-size:.9rem}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}
+.pick:focus-within{outline:3px solid var(--deep);outline-offset:2px}
+#foto{width:100%;border-radius:10px;display:block;max-height:60vh;object-fit:contain;background:#dfe5d8}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:.55rem 1rem}
+dt{color:var(--muted)}
+dd{margin:0;font-weight:600;text-align:right;overflow-wrap:anywhere}
+h2{font:700 1.1rem Georgia,serif;margin:0 0 .7rem}
+#kaart{height:300px;border-radius:10px;z-index:0}
+.btn{display:block;width:100%;border:0;border-radius:10px;padding:.85rem;font:700 1rem inherit;font-family:inherit;background:var(--deep);color:#fff;text-align:center;text-decoration:none;margin-top:.7rem;cursor:pointer}
+.btn.alt{background:transparent;color:var(--deep);border:2px solid var(--deep)}
+.msg{padding:.8rem 1rem;border-radius:10px;background:#fbe3da;border:1px solid #f0b9a5;margin-bottom:1rem}
+.note{color:var(--muted);font-size:.85rem;margin:.6rem 0 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>Fotolocatie</h1>
+  <p>Kies een foto en zie waar en wanneer die genomen is.</p>
+</header>
+<main>
+  <label class="pick">
+    <strong>Foto kiezen</strong>
+    <span>JPEG of HEIC. De foto blijft op je gsm.</span>
+    <input type="file" id="invoer" accept="image/*">
+  </label>
+
+  <div id="fout" class="msg" hidden></div>
+
+  <section id="resultaat" hidden>
+    <div class="card"><img id="foto" alt="Gekozen foto"></div>
+
+    <div class="card">
+      <h2>Gegevens</h2>
+      <dl id="gegevens"></dl>
+    </div>
+
+    <div class="card" id="locatieKaart" hidden>
+      <h2>Locatie</h2>
+      <p id="adres" style="margin:0 0 .7rem;font-weight:600"></p>
+      <div id="kaart"></div>
+      <a id="open" class="btn" target="_blank" rel="noopener">Open in kaarten-app</a>
+      <p class="note">Voor het adres worden alleen de coördinaten naar OpenStreetMap (Nominatim) gestuurd, niet de foto.</p>
+    </div>
+
+    <div class="card">
+      <h2>Privacy</h2>
+      <p style="margin:0">Deel je een foto met je locatie erin, dan kan de ontvanger die ook uitlezen. Bewaar een schone kopie zonder locatie en andere metadata.</p>
+      <button class="btn alt" id="schoon" type="button">Kopie zonder locatie opslaan</button>
+    </div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/full.umd.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let kaart = null, huidigeNaam = 'foto', fotoUrl = null;
+
+function toonFout(t){ $('fout').textContent = t; $('fout').hidden = !t; }
+
+function rij(label, waarde){
+  if (waarde === undefined || waarde === null || waarde === '') return;
+  const dt = document.createElement('dt'); dt.textContent = label;
+  const dd = document.createElement('dd'); dd.textContent = waarde;
+  $('gegevens').append(dt, dd);
+}
+
+function formatDatum(d){
+  if (!(d instanceof Date) || isNaN(d)) return null;
+  return d.toLocaleString('nl-BE', {dateStyle:'long', timeStyle:'short'});
+}
+
+async function zoekAdres(lat, lon){
+  try {
+    const u = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=nl&lat=${lat}&lon=${lon}`;
+    const r = await fetch(u);
+    if (!r.ok) return null;
+    const d = await r.json();
+    return d.display_name || null;
+  } catch { return null; }
+}
+
+function toonKaart(lat, lon, adres){
+  $('locatieKaart').hidden = false;
+  if (kaart) { kaart.remove(); kaart = null; }
+  kaart = L.map('kaart').setView([lat, lon], 16);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; OpenStreetMap-bijdragers'
+  }).addTo(kaart);
+  L.marker([lat, lon]).addTo(kaart);
+  setTimeout(() => kaart.invalidateSize(), 100);
+  $('open').href = `https://www.google.com/maps?q=${lat},${lon}`;
+  $('adres').textContent = adres || `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+}
+
+$('invoer').addEventListener('change', async e => {
+  const bestand = e.target.files[0];
+  if (!bestand) return;
+  toonFout('');
+  huidigeNaam = bestand.name.replace(/\.[^.]+$/, '');
+  $('gegevens').innerHTML = '';
+  $('locatieKaart').hidden = true;
+
+  if (fotoUrl) URL.revokeObjectURL(fotoUrl);
+  fotoUrl = URL.createObjectURL(bestand);
+  $('foto').src = fotoUrl;
+  $('resultaat').hidden = false;
+
+  let exif = null;
+  try {
+    exif = await exifr.parse(bestand, {gps: true, tiff: true, exif: true, translateValues: true});
+  } catch { /* geen leesbare EXIF */ }
+
+  if (!exif) {
+    rij('Metadata', 'geen gevonden');
+    toonFout('Geen EXIF-gegevens in deze foto. Foto\'s uit WhatsApp, Instagram of screenshots hebben die niet.');
+    return;
+  }
+
+  const camera = [exif.Make, exif.Model].filter(Boolean).join(' ');
+  rij('Camera', camera || null);
+  rij('Genomen op', formatDatum(exif.DateTimeOriginal || exif.CreateDate));
+  if (exif.FNumber) rij('Diafragma', 'f/' + exif.FNumber);
+  if (exif.ExposureTime) rij('Sluitertijd', exif.ExposureTime >= 1 ? exif.ExposureTime + ' s' : '1/' + Math.round(1 / exif.ExposureTime) + ' s');
+  if (exif.ISO) rij('ISO', exif.ISO);
+  if (exif.FocalLength) rij('Brandpunt', Math.round(exif.FocalLength) + ' mm');
+  if (exif.ExifImageWidth) rij('Resolutie', `${exif.ExifImageWidth} × ${exif.ExifImageHeight}`);
+
+  if (typeof exif.latitude === 'number' && typeof exif.longitude === 'number') {
+    const {latitude: lat, longitude: lon} = exif;
+    rij('Latitude', lat.toFixed(6));
+    rij('Longitude', lon.toFixed(6));
+    if (typeof exif.GPSAltitude === 'number') rij('Hoogte', Math.round(exif.GPSAltitude) + ' m');
+    toonKaart(lat, lon, null);
+    const adres = await zoekAdres(lat, lon);
+    if (adres) $('adres').textContent = adres;
+  } else {
+    rij('Locatie', 'geen GPS-gegevens');
+    toonFout('Geen locatie in deze foto. Staat locatie aan in je camera-app? Sommige galerij-kiezers verwijderen de locatie ook bij het kiezen.');
+  }
+});
+
+$('schoon').addEventListener('click', () => {
+  const img = $('foto');
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth; c.height = img.naturalHeight;
+  c.getContext('2d').drawImage(img, 0, 0);
+  c.toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = huidigeNaam + '-schoon.jpg';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, 'image/jpeg', 0.92);
+});
+</script>
+</body>
+</html>

@@ -37,6 +37,8 @@ h2{font:700 1.1rem Georgia,serif;margin:0 0 .7rem}
 .msg{padding:.8rem 1rem;border-radius:10px;background:#fbe3da;border:1px solid #f0b9a5;margin-bottom:1rem}
 .note{color:var(--muted);font-size:.85rem;margin:.6rem 0 0}
 [hidden]{display:none!important}
+.invoer{width:100%;padding:.8rem;border:1px solid var(--line);border-radius:10px;font:inherit;background:#fff}
+#ipKaart{height:260px;border-radius:10px;margin-top:.8rem}
 </style>
 </head>
 <body>
@@ -50,6 +52,14 @@ h2{font:700 1.1rem Georgia,serif;margin:0 0 .7rem}
     <span>JPEG of HEIC. De foto blijft op je gsm.</span>
     <input type="file" id="invoer" accept="image/*">
   </label>
+  <div class="card">
+  <h2>Locatie opzoeken</h2>
+  <input class="invoer" id="ipInvoer" placeholder="IP-adres, bv. 8.8.8.8 (leeg = jouw eigen)" inputmode="decimal" autocomplete="off">
+  <button class="btn" id="ipZoek" type="button">IP-adres opzoeken</button>
+  <button class="btn alt" id="gpsZoek" type="button">Mijn exacte locatie (GPS)</button>
+  <dl id="ipGegevens" style="margin-top:.8rem"></dl>
+  <div id="ipKaart" hidden></div>
+</div>
 
   <div id="fout" class="msg" hidden></div>
 
@@ -179,6 +189,57 @@ $('schoon').addEventListener('click', () => {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }, 'image/jpeg', 0.92);
+});
+let ipKaart = null;
+
+function ipRij(label, waarde){
+  if (!waarde) return;
+  const dt = document.createElement('dt'); dt.textContent = label;
+  const dd = document.createElement('dd'); dd.textContent = waarde;
+  $('ipGegevens').append(dt, dd);
+}
+
+function ipToonKaart(lat, lon, zoom){
+  $('ipKaart').hidden = false;
+  if (ipKaart) ipKaart.remove();
+  ipKaart = L.map('ipKaart').setView([lat, lon], zoom);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; OpenStreetMap-bijdragers'
+  }).addTo(ipKaart);
+  L.marker([lat, lon]).addTo(ipKaart);
+}
+
+$('ipZoek').addEventListener('click', async () => {
+  $('ipGegevens').innerHTML = '';
+  const ip = $('ipInvoer').value.trim();
+  try {
+    const r = await fetch('https://ipwho.is/' + encodeURIComponent(ip));
+    const d = await r.json();
+    if (!d.success) { ipRij('Fout', d.message || 'Niet gevonden'); return; }
+    ipRij('IP-adres', d.ip);
+    ipRij('Plaats', [d.city, d.region].filter(Boolean).join(', '));
+    ipRij('Land', d.country);
+    ipRij('Provider', d.connection && d.connection.isp);
+    ipRij('Tijdzone', d.timezone && d.timezone.id);
+    ipRij('Nauwkeurigheid', 'stadsniveau (schatting)');
+    ipToonKaart(d.latitude, d.longitude, 10);
+  } catch {
+    ipRij('Fout', 'Opzoeken mislukt, controleer je internet.');
+  }
+});
+
+$('gpsZoek').addEventListener('click', () => {
+  $('ipGegevens').innerHTML = '';
+  if (!navigator.geolocation) { ipRij('Fout', 'GPS niet beschikbaar'); return; }
+  navigator.geolocation.getCurrentPosition(pos => {
+    const {latitude: lat, longitude: lon, accuracy} = pos.coords;
+    ipRij('Latitude', lat.toFixed(6));
+    ipRij('Longitude', lon.toFixed(6));
+    ipRij('Nauwkeurigheid', '± ' + Math.round(accuracy) + ' m');
+    ipToonKaart(lat, lon, 16);
+  }, err => {
+    ipRij('Fout', err.code === 1 ? 'Toestemming geweigerd' : 'Locatie niet gevonden');
+  }, {enableHighAccuracy: true, timeout: 15000});
 });
 </script>
 </body>
